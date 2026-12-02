@@ -746,9 +746,9 @@ namespace ZenCoolApp
         {
             if (e.Button == MouseButtons.Left)
             {
-                if (_popup.Visible)
+                if (_popup.IsShowingOrVisible)
                 {
-                    _popup.Hide();
+                    _popup.HideAnimated();
                 }
                 else
                 {
@@ -835,6 +835,51 @@ namespace ZenCoolApp
     }
 
     // =========================================================================
+    // Animation Math Helpers (Frame-Rate Independent)
+    // =========================================================================
+    static class AnimMath
+    {
+        public static float Clamp01(float v)
+        {
+            if (v < 0f) return 0f;
+            if (v > 1f) return 1f;
+            return v;
+        }
+
+        public static float Lerp(float a, float b, float t)
+        {
+            return a + (b - a) * Clamp01(t);
+        }
+
+        public static float Damp(float current, float target, float lambda, float dt)
+        {
+            float factor = 1f - (float)Math.Exp(-lambda * dt);
+            return current + (target - current) * factor;
+        }
+
+        public static float EaseOutCubic(float t)
+        {
+            t = Clamp01(t);
+            float inv = 1f - t;
+            return 1f - inv * inv * inv;
+        }
+
+        public static Color LerpColor(Color a, Color b, float t)
+        {
+            t = Clamp01(t);
+            int ca = (int)Math.Round(a.A + (b.A - a.A) * t);
+            int cr = (int)Math.Round(a.R + (b.R - a.R) * t);
+            int cg = (int)Math.Round(a.G + (b.G - a.G) * t);
+            int cb = (int)Math.Round(a.B + (b.B - a.B) * t);
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, ca)),
+                Math.Max(0, Math.Min(255, cr)),
+                Math.Max(0, Math.Min(255, cg)),
+                Math.Max(0, Math.Min(255, cb)));
+        }
+    }
+
+    // =========================================================================
     // Joule-Inspired Modern Dark Flyout Popup
     // =========================================================================
     class FanPopupForm : Form
@@ -842,6 +887,9 @@ namespace ZenCoolApp
         private readonly Action<FanMode, int, string> _onStateChanged;
         private readonly System.Windows.Forms.Timer _pollTimer;
         private readonly System.Windows.Forms.Timer _debounceTimer;
+        private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly Stopwatch _animClock = new Stopwatch();
+        private long _lastAnimMs = 0;
         private readonly float _scale;
 
         private FanMode _mode = FanMode.Auto;
@@ -854,6 +902,26 @@ namespace ZenCoolApp
         private int _activeProfileIndex = 0;
         private List<CurveProfile> _profiles = Program.DefaultProfiles(null);
         private CurveEditorForm _editorForm;
+
+        // Animation state
+        private float _openProgress = 0f;
+        private bool _isOpening = false;
+        private bool _isClosing = false;
+        private Point _targetLocation;
+        private int _slideDirection = 1; // +1 slides up from bottom, -1 slides down from top
+        private float _fanAngle = 0f;
+        private float _fanAngularSpeed = 0f;
+        private float _pulsePhase = 0f;
+        private float _displayPercent = 50f;
+        private Color _curAccent = Color.FromArgb(56, 189, 248);
+        private Color _curFanColor = Color.FromArgb(195, 200, 210);
+        private Color _curPillBg = Color.FromArgb(34, 35, 40);
+        private Color _curPillText = Color.FromArgb(142, 144, 154);
+
+        public bool IsShowingOrVisible
+        {
+            get { return Visible && !_isClosing; }
+        }
 
         private readonly SegmentedModeBar _modeBar;
         private readonly ModernSlider _slider;
@@ -998,14 +1066,126 @@ namespace ZenCoolApp
             _debounceTimer.Interval = 65;
             _debounceTimer.Tick += DebounceTimer_Tick;
 
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 16;
+            _animTimer.Tick += AnimTimer_Tick;
+
             Deactivate += delegate
             {
                 if (_editorForm == null || !_editorForm.Visible)
                 {
-                    Hide();
+                    HideAnimated();
                 }
             };
             Paint += FanPopupForm_Paint;
+        }
+
+        private void AnimTimer_Tick(object sender, EventArgs e)
+        {
+            long nowMs = _animClock.ElapsedMilliseconds;
+            float dt = (nowMs - _lastAnimMs) / 1000f;
+            _lastAnimMs = nowMs;
+            if (dt <= 0f) dt = 0.016f;
+            if (dt > 0.05f) dt = 0.05f;
+
+            // 1. Open / Close slide + fade animation
+            if (_isOpening)
+            {
+                _openProgress += dt / 0.16f;
+                if (_openProgress >= 1f)
+                {
+                    _openProgress = 1f;
+                    _isOpening = false;
+                }
+                float ease = AnimMath.EaseOutCubic(_openProgress);
+                Opacity = ease;
+                int offsetY = (int)Math.Round((1f - ease) * S(12) * _slideDirection);
+                Location = new Point(_targetLocation.X, _targetLocation.Y + offsetY);
+            }
+            else if (_isClosing)
+            {
+                _openProgress -= dt / 0.11f;
+                if (_openProgress <= 0f)
+                {
+                    _openProgress = 0f;
+                    _isClosing = false;
+                    Opacity = 0.0;
+                    _animTimer.Stop();
+                    _animClock.Stop();
+                    Hide();
+                    return;
+                }
+                float ease = AnimMath.EaseOutCubic(_openProgress);
+                Opacity = ease;
+                int offsetY = (int)Math.Round((1f - ease) * S(10) * _slideDirection);
+                Location = new Point(_targetLocation.X, _targetLocation.Y + offsetY);
+            }
+
+            // 2. Dynamic fan rotation with inertia
+            int rpmVal = 0;
+            int.TryParse(_fanRpm, out rpmVal);
+            float targetAngular = 0f;
+            if (_serviceConnected)
+            {
+                if (rpmVal > 0)
+                {
+                    targetAngular = Math.Min(760f, 110f + (rpmVal / 5000f) * 600f);
+                }
+                else if (_mode == FanMode.Manual && _manualPercent > 0)
+                {
+                    targetAngular = 90f + _manualPercent * 5.4f;
+                }
+                else if (_mode == FanMode.Curve && _appliedPercent > 0)
+                {
+                    targetAngular = 90f + _appliedPercent * 5.4f;
+                }
+            }
+            _fanAngularSpeed = AnimMath.Damp(_fanAngularSpeed, targetAngular, 5.5f, dt);
+            if (_fanAngularSpeed < 0.5f && targetAngular == 0f) _fanAngularSpeed = 0f;
+            _fanAngle = (_fanAngle + _fanAngularSpeed * dt) % 360f;
+
+            // 3. Pulse phase for live indicators
+            _pulsePhase = (_pulsePhase + dt * 3.4f) % (float)(Math.PI * 2.0);
+
+            // 4. Smooth color transitions
+            float colorT = 1f - (float)Math.Exp(-12f * dt);
+            Color targetAccent = _mode == FanMode.Curve ? AccentGreen : AccentBlue;
+            Color targetFanCol = _mode == FanMode.Manual
+                ? AccentBlue
+                : (_mode == FanMode.Curve ? AccentGreen : Color.FromArgb(195, 200, 210));
+            Color targetPillText = !_serviceConnected
+                ? AccentRed
+                : (_mode == FanMode.Manual ? AccentBlue : (_mode == FanMode.Curve ? AccentGreen : TextMuted));
+            Color targetPillBg = !_serviceConnected
+                ? Color.FromArgb(54, 24, 28)
+                : (_mode == FanMode.Manual
+                    ? Color.FromArgb(20, 50, 68)
+                    : (_mode == FanMode.Curve ? Color.FromArgb(18, 52, 42) : Color.FromArgb(34, 35, 40)));
+
+            _curAccent = AnimMath.LerpColor(_curAccent, targetAccent, colorT);
+            _curFanColor = AnimMath.LerpColor(_curFanColor, targetFanCol, colorT);
+            _curPillText = AnimMath.LerpColor(_curPillText, targetPillText, colorT);
+            _curPillBg = AnimMath.LerpColor(_curPillBg, targetPillBg, colorT);
+
+            // 5. Smooth percentage readout
+            float targetPct = _mode == FanMode.Curve ? (float)_appliedPercent : (float)_manualPercent;
+            if (_slider.IsDragging)
+            {
+                _displayPercent = targetPct;
+            }
+            else
+            {
+                _displayPercent = AnimMath.Damp(_displayPercent, targetPct, 14f, dt);
+                if (Math.Abs(_displayPercent - targetPct) < 0.15f) _displayPercent = targetPct;
+            }
+
+            // 6. Sync mini curve preview animation
+            if (_curvePreview.Visible)
+            {
+                _curvePreview.StepAnimation(dt, _pulsePhase);
+            }
+
+            Invalidate();
         }
 
         private CurveProfile ActiveProfile()
@@ -1039,10 +1219,9 @@ namespace ZenCoolApp
                 g.DrawRectangle(borderPen, 0, 0, Width - 1, Height - 1);
             }
 
-            Color accent = _mode == FanMode.Curve ? AccentGreen : AccentBlue;
             using (Font titleFont = new Font("Segoe UI Semibold", 11.5f, FontStyle.Bold))
             using (SolidBrush whiteBrush = new SolidBrush(TextPrimary))
-            using (SolidBrush accentBrush = new SolidBrush(accent))
+            using (SolidBrush accentBrush = new SolidBrush(_curAccent))
             {
                 string brand = "ZenCool";
                 SizeF brandSize = g.MeasureString(brand, titleFont, PointF.Empty, StringFormat.GenericTypographic);
@@ -1053,24 +1232,37 @@ namespace ZenCoolApp
             string pillText = !_serviceConnected
                 ? "OFFLINE"
                 : (_mode == FanMode.Manual ? "MANUAL" : (_mode == FanMode.Curve ? "CURVA" : "AUTO"));
-            Color pillTextCol = !_serviceConnected
-                ? AccentRed
-                : (_mode == FanMode.Manual ? AccentBlue : (_mode == FanMode.Curve ? AccentGreen : TextMuted));
-            Color pillBgCol = !_serviceConnected
-                ? Color.FromArgb(54, 24, 28)
-                : (_mode == FanMode.Manual
-                    ? Color.FromArgb(20, 50, 68)
-                    : (_mode == FanMode.Curve ? Color.FromArgb(18, 52, 42) : Color.FromArgb(34, 35, 40)));
 
-            Rectangle pillRect = new Rectangle(S(264), S(15), S(68), S(22));
+            bool showPulseDot = !_serviceConnected || _mode == FanMode.Manual || _mode == FanMode.Curve;
+            Rectangle pillRect = new Rectangle(S(256), S(15), S(76), S(22));
             using (GraphicsPath pillPath = RoundedRectPath(pillRect, S(11)))
-            using (SolidBrush pillBrush = new SolidBrush(pillBgCol))
+            using (SolidBrush pillBrush = new SolidBrush(_curPillBg))
             using (Font pillFont = new Font("Segoe UI Semibold", 7.5f, FontStyle.Bold))
-            using (SolidBrush pillTextBrush = new SolidBrush(pillTextCol))
+            using (SolidBrush pillTextBrush = new SolidBrush(_curPillText))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 g.FillPath(pillBrush, pillPath);
-                g.DrawString(pillText, pillFont, pillTextBrush, pillRect, sf);
+                if (showPulseDot)
+                {
+                    float pulse = 0.5f + 0.5f * (float)Math.Sin(_pulsePhase);
+                    float dotCx = pillRect.X + Sf(11f);
+                    float dotCy = pillRect.Y + pillRect.Height / 2f;
+                    float haloR = Sf(3.2f) + pulse * Sf(2.4f);
+                    int haloAlpha = (int)Math.Round(110f * (1f - pulse * 0.65f));
+                    using (SolidBrush haloBrush = new SolidBrush(Color.FromArgb(haloAlpha, _curPillText)))
+                    {
+                        g.FillEllipse(haloBrush, dotCx - haloR, dotCy - haloR, haloR * 2f, haloR * 2f);
+                    }
+                    float dotR = Sf(2.4f);
+                    g.FillEllipse(pillTextBrush, dotCx - dotR, dotCy - dotR, dotR * 2f, dotR * 2f);
+
+                    Rectangle textRect = new Rectangle(pillRect.X + S(12), pillRect.Y, pillRect.Width - S(14), pillRect.Height);
+                    g.DrawString(pillText, pillFont, pillTextBrush, textRect, sf);
+                }
+                else
+                {
+                    g.DrawString(pillText, pillFont, pillTextBrush, pillRect, sf);
+                }
             }
 
             Rectangle cardRect = new Rectangle(S(16), S(94), S(318), S(118));
@@ -1082,16 +1274,49 @@ namespace ZenCoolApp
                 g.DrawPath(cardPen, cardPath);
             }
 
+            // Subtle animated accent highlight along the top edge of the card
+            if (_serviceConnected && _mode != FanMode.Auto)
+            {
+                float pulse = 0.5f + 0.5f * (float)Math.Sin(_pulsePhase);
+                int glowAlpha = (int)Math.Round(45f + pulse * 35f);
+                using (LinearGradientBrush topGlow = new LinearGradientBrush(
+                    new Rectangle(cardRect.X + S(12), cardRect.Y, cardRect.Width - S(24), Math.Max(2, S(2))),
+                    Color.FromArgb(0, _curAccent),
+                    Color.FromArgb(glowAlpha, _curAccent),
+                    0f))
+                {
+                    ColorBlend cb = new ColorBlend(3);
+                    cb.Positions = new float[] { 0f, 0.5f, 1f };
+                    cb.Colors = new Color[]
+                    {
+                        Color.FromArgb(0, _curAccent),
+                        Color.FromArgb(glowAlpha, _curAccent),
+                        Color.FromArgb(0, _curAccent)
+                    };
+                    topGlow.InterpolationColors = cb;
+                    using (Pen glowPen = new Pen(topGlow, Math.Max(1.2f, Sf(1.5f))))
+                    {
+                        g.DrawLine(glowPen, cardRect.X + S(16), cardRect.Y + 1, cardRect.Right - S(16), cardRect.Y + 1);
+                    }
+                }
+            }
+
             Rectangle iconBox = new Rectangle(S(30), S(108), S(38), S(38));
             using (GraphicsPath iconBoxPath = RoundedRectPath(iconBox, S(8)))
             using (SolidBrush iconBoxBrush = new SolidBrush(IconBoxBg))
             {
                 g.FillPath(iconBoxBrush, iconBoxPath);
+                if (_serviceConnected && _fanAngularSpeed > 5f)
+                {
+                    float speedNorm = AnimMath.Clamp01(_fanAngularSpeed / 650f);
+                    int ringAlpha = (int)Math.Round(35f + speedNorm * 65f);
+                    using (Pen iconGlowPen = new Pen(Color.FromArgb(ringAlpha, _curFanColor), 1f))
+                    {
+                        g.DrawPath(iconGlowPen, iconBoxPath);
+                    }
+                }
             }
-            Color fanColor = _mode == FanMode.Manual
-                ? AccentBlue
-                : (_mode == FanMode.Curve ? AccentGreen : Color.FromArgb(195, 200, 210));
-            DrawMiniFan(g, iconBox.X + iconBox.Width / 2f, iconBox.Y + iconBox.Height / 2f, Sf(10f), fanColor);
+            DrawMiniFan(g, iconBox.X + iconBox.Width / 2f, iconBox.Y + iconBox.Height / 2f, Sf(10f), _curFanColor, _fanAngle);
 
             CurveProfile activeProf = ActiveProfile();
             string cardTitle = _mode == FanMode.Manual
@@ -1121,7 +1346,7 @@ namespace ZenCoolApp
             }
             else
             {
-                int displayPct = _mode == FanMode.Curve ? _appliedPercent : _manualPercent;
+                int displayPct = Math.Max(0, Math.Min(100, (int)Math.Round(_displayPercent)));
                 string pctNum = displayPct.ToString();
                 using (Font numFont = new Font("Segoe UI Semibold", 14f, FontStyle.Bold))
                 using (Font symFont = new Font("Segoe UI", 9.5f, FontStyle.Regular))
@@ -1185,7 +1410,7 @@ namespace ZenCoolApp
             UpdateUi();
         }
 
-        private static void DrawMiniFan(Graphics g, float cx, float cy, float radius, Color color)
+        private static void DrawMiniFan(Graphics g, float cx, float cy, float radius, Color color, float angleDeg)
         {
             using (SolidBrush brush = new SolidBrush(color))
             {
@@ -1193,7 +1418,7 @@ namespace ZenCoolApp
                 {
                     GraphicsState st = g.Save();
                     g.TranslateTransform(cx, cy);
-                    g.RotateTransform(i * 120f);
+                    g.RotateTransform(angleDeg + i * 120f);
                     using (GraphicsPath p = new GraphicsPath())
                     {
                         float r = radius;
@@ -1258,12 +1483,45 @@ namespace ZenCoolApp
             if (x < wa.Left + S(10)) x = wa.Left + S(10);
 
             int y = bottomLimit - Height - S(12);
-            if (cur.Y < bounds.Top + 100) y = topLimit + S(12);
+            _slideDirection = 1;
+            if (cur.Y < bounds.Top + 100)
+            {
+                y = topLimit + S(12);
+                _slideDirection = -1;
+            }
 
-            Location = new Point(x, y);
-            Show();
+            _targetLocation = new Point(x, y);
+            _isClosing = false;
+            _isOpening = true;
+            if (!Visible)
+            {
+                _openProgress = 0f;
+                Opacity = 0.0;
+                Location = new Point(x, y + S(12) * _slideDirection);
+                Show();
+            }
             Activate();
             _pollTimer.Start();
+
+            if (!_animClock.IsRunning)
+            {
+                _animClock.Restart();
+                _lastAnimMs = 0;
+            }
+            _animTimer.Start();
+        }
+
+        public void HideAnimated()
+        {
+            if (!Visible || _isClosing) return;
+            _isOpening = false;
+            _isClosing = true;
+            if (!_animClock.IsRunning)
+            {
+                _animClock.Restart();
+                _lastAnimMs = 0;
+            }
+            _animTimer.Start();
         }
 
         protected override void OnVisibleChanged(EventArgs e)
@@ -1272,6 +1530,10 @@ namespace ZenCoolApp
             if (!Visible)
             {
                 _pollTimer.Stop();
+                _animTimer.Stop();
+                _animClock.Stop();
+                _isOpening = false;
+                _isClosing = false;
             }
         }
 
@@ -1484,12 +1746,21 @@ namespace ZenCoolApp
     }
 
     // =========================================================================
-    // 3-Way Segmented Mode Control (Auto | Manual | Curva)
+    // 3-Way Segmented Mode Control (Auto | Manual | Curva) with Sliding Pill
     // =========================================================================
     class SegmentedModeBar : Control
     {
         private FanMode _mode = FanMode.Auto;
         private readonly float _scale;
+        private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly Stopwatch _clock = new Stopwatch();
+        private long _lastMs = 0;
+
+        private float _pillPos = 0f;
+        private Color _pillBg = Color.FromArgb(44, 46, 54);
+        private int _hoverIndex = -1;
+        private float[] _hoverAlpha = new float[3];
+
         public event EventHandler ModeChanged;
 
         public FanMode SelectedMode
@@ -1500,7 +1771,7 @@ namespace ZenCoolApp
                 if (_mode != value)
                 {
                     _mode = value;
-                    Invalidate();
+                    StartAnim();
                     if (ModeChanged != null) ModeChanged(this, EventArgs.Empty);
                 }
             }
@@ -1511,7 +1782,7 @@ namespace ZenCoolApp
             if (_mode != mode)
             {
                 _mode = mode;
-                Invalidate();
+                StartAnim();
             }
         }
 
@@ -1521,6 +1792,89 @@ namespace ZenCoolApp
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
             BackColor = Color.FromArgb(18, 18, 20);
             Cursor = Cursors.Hand;
+
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 16;
+            _animTimer.Tick += AnimTimer_Tick;
+        }
+
+        private void StartAnim()
+        {
+            if (!_clock.IsRunning)
+            {
+                _clock.Restart();
+                _lastMs = 0;
+            }
+            if (!_animTimer.Enabled) _animTimer.Start();
+            Invalidate();
+        }
+
+        private Color TargetPillBg()
+        {
+            if (_mode == FanMode.Manual) return Color.FromArgb(24, 52, 70);
+            if (_mode == FanMode.Curve) return Color.FromArgb(20, 54, 44);
+            return Color.FromArgb(44, 46, 54);
+        }
+
+        private void AnimTimer_Tick(object sender, EventArgs e)
+        {
+            long now = _clock.ElapsedMilliseconds;
+            float dt = (now - _lastMs) / 1000f;
+            _lastMs = now;
+            if (dt <= 0f) dt = 0.016f;
+            if (dt > 0.05f) dt = 0.05f;
+
+            float targetPos = (float)_mode;
+            _pillPos = AnimMath.Damp(_pillPos, targetPos, 18f, dt);
+
+            float colorT = 1f - (float)Math.Exp(-14f * dt);
+            Color tgtBg = TargetPillBg();
+            _pillBg = AnimMath.LerpColor(_pillBg, tgtBg, colorT);
+
+            bool settled = Math.Abs(_pillPos - targetPos) < 0.004f
+                && Math.Abs(_pillBg.R - tgtBg.R) <= 1
+                && Math.Abs(_pillBg.G - tgtBg.G) <= 1
+                && Math.Abs(_pillBg.B - tgtBg.B) <= 1;
+
+            for (int i = 0; i < 3; i++)
+            {
+                float tgtHover = (i == _hoverIndex && i != (int)_mode) ? 1f : 0f;
+                _hoverAlpha[i] = AnimMath.Damp(_hoverAlpha[i], tgtHover, 16f, dt);
+                if (Math.Abs(_hoverAlpha[i] - tgtHover) > 0.01f) settled = false;
+                else _hoverAlpha[i] = tgtHover;
+            }
+
+            if (settled)
+            {
+                _pillPos = targetPos;
+                _pillBg = tgtBg;
+                _animTimer.Stop();
+                _clock.Stop();
+            }
+
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int segW = Math.Max(1, Width / 3);
+            int idx = Math.Max(0, Math.Min(2, e.X / segW));
+            if (idx != _hoverIndex)
+            {
+                _hoverIndex = idx;
+                StartAnim();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hoverIndex != -1)
+            {
+                _hoverIndex = -1;
+                StartAnim();
+            }
+            base.OnMouseLeave(e);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1550,35 +1904,68 @@ namespace ZenCoolApp
             }
 
             int pad = (int)Math.Round(3 * _scale);
-            int segW = (Width - pad * 2) / 3;
-            int idx = (int)_mode;
-            Rectangle selRect = new Rectangle(pad + idx * segW, pad, segW, Height - pad * 2 - 1);
-            Color selColor = _mode == FanMode.Manual
-                ? Color.FromArgb(24, 52, 70)
-                : (_mode == FanMode.Curve ? Color.FromArgb(20, 54, 44) : Color.FromArgb(44, 46, 54));
+            float segW = (Width - pad * 2f) / 3f;
 
+            // Subtle hover highlight for non-selected segments
+            for (int i = 0; i < 3; i++)
+            {
+                if (_hoverAlpha[i] > 0.01f)
+                {
+                    Rectangle hr = new Rectangle((int)Math.Round(pad + i * segW), pad, (int)Math.Round(segW), Height - pad * 2 - 1);
+                    int a = (int)Math.Round(_hoverAlpha[i] * 26f);
+                    using (GraphicsPath hp = RoundedRect(hr, Math.Max(4, radius - 2)))
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(a, 255, 255, 255)))
+                    {
+                        g.FillPath(hb, hp);
+                    }
+                }
+            }
+
+            int selX = (int)Math.Round(pad + _pillPos * segW);
+            Rectangle selRect = new Rectangle(selX, pad, (int)Math.Round(segW), Height - pad * 2 - 1);
             using (GraphicsPath selPath = RoundedRect(selRect, Math.Max(4, radius - 2)))
-            using (SolidBrush selBrush = new SolidBrush(selColor))
+            using (SolidBrush selBrush = new SolidBrush(_pillBg))
             {
                 g.FillPath(selBrush, selPath);
             }
 
             string[] labels = new string[] { "Auto", "Manual", "Curva" };
+            Color mutedText = Color.FromArgb(145, 148, 158);
+            Color[] activeCols = new Color[]
+            {
+                Color.White,
+                Color.FromArgb(56, 189, 248),
+                Color.FromArgb(52, 211, 153)
+            };
+
             using (Font f = new Font("Segoe UI Semibold", 8.5f, FontStyle.Bold))
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 for (int i = 0; i < 3; i++)
                 {
-                    Rectangle r = new Rectangle(pad + i * segW, 0, segW, Height);
-                    Color textCol = (i == idx)
-                        ? (_mode == FanMode.Manual ? Color.FromArgb(56, 189, 248) : (_mode == FanMode.Curve ? Color.FromArgb(52, 211, 153) : Color.White))
-                        : Color.FromArgb(145, 148, 158);
+                    Rectangle r = new Rectangle((int)Math.Round(pad + i * segW), 0, (int)Math.Round(segW), Height);
+                    float proximity = AnimMath.Clamp01(1f - Math.Abs(_pillPos - i));
+                    Color textCol = AnimMath.LerpColor(mutedText, activeCols[i], proximity);
+                    if (_hoverAlpha[i] > 0.01f && proximity < 0.5f)
+                    {
+                        textCol = AnimMath.LerpColor(textCol, Color.FromArgb(210, 214, 224), _hoverAlpha[i] * 0.6f);
+                    }
                     using (SolidBrush tb = new SolidBrush(textCol))
                     {
                         g.DrawString(labels[i], f, tb, r, sf);
                     }
                 }
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         private static GraphicsPath RoundedRect(Rectangle b, int r)
@@ -1602,6 +1989,10 @@ namespace ZenCoolApp
         private readonly float _scale;
         private List<CurvePoint> _curve = Program.DefaultCurve();
         private int _cpuTemp = 50;
+        private float _displayTemp = 50f;
+        private float _pulsePhase = 0f;
+        private bool _isHovered = false;
+        private float _hoverBlend = 0f;
 
         public MiniCurvePreview(float scale)
         {
@@ -1615,7 +2006,28 @@ namespace ZenCoolApp
         {
             _curve = curve ?? Program.DefaultCurve();
             _cpuTemp = cpuTemp;
+            if (_displayTemp <= 0f) _displayTemp = cpuTemp;
             Invalidate();
+        }
+
+        public void StepAnimation(float dt, float pulsePhase)
+        {
+            _pulsePhase = pulsePhase;
+            _displayTemp = AnimMath.Damp(_displayTemp, (float)_cpuTemp, 8f, dt);
+            _hoverBlend = AnimMath.Damp(_hoverBlend, _isHovered ? 1f : 0f, 14f, dt);
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _isHovered = true;
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _isHovered = false;
+            base.OnMouseLeave(e);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1624,8 +2036,9 @@ namespace ZenCoolApp
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             Rectangle box = new Rectangle(0, 0, Width - 1, Height - 1);
+            Color borderCol = AnimMath.LerpColor(Color.FromArgb(44, 46, 54), Color.FromArgb(52, 140, 108), _hoverBlend);
             using (SolidBrush bg = new SolidBrush(Color.FromArgb(22, 22, 26)))
-            using (Pen border = new Pen(Color.FromArgb(44, 46, 54), 1f))
+            using (Pen border = new Pen(borderCol, 1f))
             {
                 g.FillRectangle(bg, box);
                 g.DrawRectangle(border, box);
@@ -1647,16 +2060,39 @@ namespace ZenCoolApp
             }
             pts[_curve.Count + 1] = new PointF(pad + w, pad + h - (_curve[_curve.Count - 1].Percent / 100f) * h);
 
+            PointF[] poly = new PointF[pts.Length + 2];
+            pts.CopyTo(poly, 0);
+            poly[poly.Length - 2] = new PointF(pad + w, pad + h);
+            poly[poly.Length - 1] = new PointF(pad, pad + h);
+
+            using (LinearGradientBrush areaGrad = new LinearGradientBrush(
+                new Rectangle(pad, pad, w, Math.Max(2, h)),
+                Color.FromArgb(65, 52, 211, 153),
+                Color.FromArgb(6, 52, 211, 153),
+                90f))
+            {
+                g.FillPolygon(areaGrad, poly);
+            }
+
             using (Pen linePen = new Pen(Color.FromArgb(52, 211, 153), Math.Max(1.5f, 1.8f * _scale)))
             {
                 g.DrawLines(linePen, pts);
             }
 
-            float clampedT = Math.Max(30, Math.Min(100, _cpuTemp));
-            int pct = Program.EvaluateCurve(_curve, _cpuTemp);
+            float clampedT = Math.Max(30f, Math.Min(100f, _displayTemp));
+            int pct = Program.EvaluateCurve(_curve, (int)Math.Round(_displayTemp));
             float dx = pad + ((clampedT - 30f) / 70f) * w;
             float dy = pad + h - (pct / 100f) * h;
-            float r = 3.2f * _scale;
+
+            float pulse = 0.5f + 0.5f * (float)Math.Sin(_pulsePhase);
+            float haloR = (3.5f + pulse * 3.2f) * _scale;
+            int haloAlpha = (int)Math.Round(120f * (1f - pulse * 0.7f));
+            using (SolidBrush haloBrush = new SolidBrush(Color.FromArgb(haloAlpha, 52, 211, 153)))
+            {
+                g.FillEllipse(haloBrush, dx - haloR, dy - haloR, haloR * 2f, haloR * 2f);
+            }
+
+            float r = 2.8f * _scale;
             using (SolidBrush dotBrush = new SolidBrush(Color.White))
             {
                 g.FillEllipse(dotBrush, dx - r, dy - r, r * 2, r * 2);
@@ -1674,11 +2110,19 @@ namespace ZenCoolApp
         private int _selectedIndex;
         private readonly Action<List<CurveProfile>, int> _onSave;
         private int _cpuTemp;
+        private float _displayTemp;
         private int _dragIndex = -1;
         private int _hoverIndex = -1;
         private bool _draggingWindow = false;
         private Point _dragOffset;
         private bool _updatingCombo = false;
+
+        private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly Stopwatch _animClock = new Stopwatch();
+        private long _lastAnimMs = 0;
+        private float _fadeProgress = 0f;
+        private float _pulsePhase = 0f;
+        private readonly float[] _nodeFocus = new float[16];
 
         private readonly ComboBox _cmbProfiles;
         private readonly Button _btnNew;
@@ -1703,6 +2147,7 @@ namespace ZenCoolApp
 
             _selectedIndex = Math.Max(0, Math.Min(_profiles.Count - 1, activeIdx));
             _cpuTemp = cpuTemp;
+            _displayTemp = cpuTemp;
             _onSave = onSave;
 
             Text = "Editor de Curvas — ZenCool";
@@ -1711,7 +2156,12 @@ namespace ZenCoolApp
             BackColor = Color.FromArgb(18, 18, 20);
             ForeColor = Color.FromArgb(242, 244, 248);
             DoubleBuffered = true;
+            Opacity = 0.0;
             ClientSize = new Size(S(520), S(424));
+
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 16;
+            _animTimer.Tick += AnimTimer_Tick;
 
             Button btnClose = new Button();
             btnClose.Text = "✕";
@@ -2168,7 +2618,11 @@ namespace ZenCoolApp
                 polyPts[polyPts.Length - 2] = new PointF(gr.Right, gr.Bottom);
                 polyPts[polyPts.Length - 1] = new PointF(gr.Left, gr.Bottom);
 
-                using (SolidBrush areaB = new SolidBrush(Color.FromArgb(32, 52, 211, 153)))
+                using (LinearGradientBrush areaB = new LinearGradientBrush(
+                    new Rectangle(gr.Left, gr.Top, Math.Max(2, gr.Width), Math.Max(2, gr.Height)),
+                    Color.FromArgb(62, 52, 211, 153),
+                    Color.FromArgb(6, 52, 211, 153),
+                    90f))
                 using (Pen curveP = new Pen(Color.FromArgb(52, 211, 153), Math.Max(2f, 2.2f * _scale)))
                 {
                     g.FillPolygon(areaB, polyPts);
@@ -2176,13 +2630,23 @@ namespace ZenCoolApp
                 }
             }
 
-            float clampedT = Math.Max(30, Math.Min(100, _cpuTemp));
+            float clampedT = Math.Max(30f, Math.Min(100f, _displayTemp));
+            int livePct = Program.EvaluateCurve(sorted, (int)Math.Round(_displayTemp));
             float tx = gr.Left + ((clampedT - 30f) / 70f) * gr.Width;
-            float ty = gr.Bottom - (targetNow / 100f) * gr.Height;
+            float ty = gr.Bottom - (livePct / 100f) * gr.Height;
             using (Pen tempLine = new Pen(Color.FromArgb(90, 255, 255, 255), 1f))
             {
                 tempLine.DashStyle = DashStyle.Dash;
                 g.DrawLine(tempLine, tx, gr.Top, tx, gr.Bottom);
+            }
+
+            // Animated live CPU temperature pulse ring
+            float pulse = 0.5f + 0.5f * (float)Math.Sin(_pulsePhase);
+            float pulseR = Sf(5.5f) + pulse * Sf(6.5f);
+            int pulseAlpha = (int)Math.Round(135f * (1f - pulse * 0.78f));
+            using (SolidBrush pulseBrush = new SolidBrush(Color.FromArgb(pulseAlpha, 56, 189, 248)))
+            {
+                g.FillEllipse(pulseBrush, tx - pulseR, ty - pulseR, pulseR * 2f, pulseR * 2f);
             }
             using (SolidBrush tempDot = new SolidBrush(Color.FromArgb(56, 189, 248)))
             {
@@ -2195,10 +2659,21 @@ namespace ZenCoolApp
             {
                 PointF sp = ToScreen(pts[i], gr);
                 bool active = (i == _dragIndex || i == _hoverIndex);
-                float r = active ? Sf(7f) : Sf(5.5f);
+                float focus = i < _nodeFocus.Length ? _nodeFocus[i] : (active ? 1f : 0f);
+                float r = Sf(5.5f + focus * 1.8f);
+
+                if (focus > 0.02f)
+                {
+                    float glowR = r + Sf(3.5f * focus);
+                    int glowA = (int)Math.Round(focus * 85f);
+                    using (SolidBrush glowB = new SolidBrush(Color.FromArgb(glowA, 52, 211, 153)))
+                    {
+                        g.FillEllipse(glowB, sp.X - glowR, sp.Y - glowR, glowR * 2f, glowR * 2f);
+                    }
+                }
 
                 using (SolidBrush nb = new SolidBrush(Color.White))
-                using (Pen np = new Pen(Color.FromArgb(52, 211, 153), Math.Max(1.8f, 2f * _scale)))
+                using (Pen np = new Pen(Color.FromArgb(52, 211, 153), Math.Max(1.8f, (2f + focus * 0.5f) * _scale)))
                 {
                     g.FillEllipse(nb, sp.X - r, sp.Y - r, r * 2, r * 2);
                     g.DrawEllipse(np, sp.X - r, sp.Y - r, r * 2, r * 2);
@@ -2208,14 +2683,17 @@ namespace ZenCoolApp
                 {
                     string lbl = string.Format("{0}°C • {1}%", pts[i].Temp, pts[i].Percent);
                     using (Font lf = new Font("Segoe UI Semibold", 8f, FontStyle.Bold))
-                    using (SolidBrush lbg = new SolidBrush(Color.FromArgb(220, 18, 18, 22)))
+                    using (SolidBrush lbg = new SolidBrush(Color.FromArgb(228, 18, 18, 22)))
+                    using (Pen lborder = new Pen(Color.FromArgb(70, 52, 211, 153), 1f))
                     using (SolidBrush lfg = new SolidBrush(Color.White))
                     {
                         SizeF lsz = g.MeasureString(lbl, lf);
                         float lx = Math.Max(gr.Left, Math.Min(gr.Right - lsz.Width - S(6), sp.X - lsz.Width / 2f));
-                        float ly = sp.Y - lsz.Height - S(12);
-                        if (ly < gr.Top) ly = sp.Y + S(12);
-                        g.FillRectangle(lbg, lx - S(3), ly - S(2), lsz.Width + S(6), lsz.Height + S(4));
+                        float ly = sp.Y - lsz.Height - S(13);
+                        if (ly < gr.Top) ly = sp.Y + S(13);
+                        RectangleF tipRect = new RectangleF(lx - S(4), ly - S(2), lsz.Width + S(8), lsz.Height + S(4));
+                        g.FillRectangle(lbg, tipRect);
+                        g.DrawRectangle(lborder, tipRect.X, tipRect.Y, tipRect.Width, tipRect.Height);
                         g.DrawString(lbl, lf, lfg, lx, ly);
                     }
                 }
@@ -2231,18 +2709,86 @@ namespace ZenCoolApp
                 g.DrawString("Arrastrá • Doble clic: + • Clic der.: −", hintF, hintB, S(18), S(384));
             }
         }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            _fadeProgress = 0f;
+            _animClock.Restart();
+            _lastAnimMs = 0;
+            _animTimer.Start();
+        }
+
+        private void AnimTimer_Tick(object sender, EventArgs e)
+        {
+            long now = _animClock.ElapsedMilliseconds;
+            float dt = (now - _lastAnimMs) / 1000f;
+            _lastAnimMs = now;
+            if (dt <= 0f) dt = 0.016f;
+            if (dt > 0.05f) dt = 0.05f;
+
+            if (_fadeProgress < 1f)
+            {
+                _fadeProgress += dt / 0.16f;
+                if (_fadeProgress > 1f) _fadeProgress = 1f;
+                Opacity = AnimMath.EaseOutCubic(_fadeProgress);
+            }
+
+            _displayTemp = AnimMath.Damp(_displayTemp, (float)_cpuTemp, 8f, dt);
+            _pulsePhase = (_pulsePhase + dt * 3.2f) % (float)(Math.PI * 2.0);
+
+            int count = Math.Min(_nodeFocus.Length, CurrentPoints().Count);
+            for (int i = 0; i < count; i++)
+            {
+                float tgt = (i == _dragIndex || i == _hoverIndex) ? 1f : 0f;
+                _nodeFocus[i] = AnimMath.Damp(_nodeFocus[i], tgt, 18f, dt);
+            }
+
+            Invalidate();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _animTimer.Stop();
+            _animTimer.Dispose();
+            _animClock.Stop();
+            base.OnFormClosed(e);
+        }
     }
 
     // =========================================================================
-    // DPI-Scaled Sleek 0-100% Slider
+    // DPI-Scaled Sleek 0-100% Slider with Smooth Thumb Glow & Transitions
     // =========================================================================
     class ModernSlider : Control
     {
         private int _value = 50;
+        private float _displayValue = 50f;
+        private bool _accentActive = false;
+        private float _accentBlend = 0f;
+        private bool _isHovered = false;
+        private float _hoverBlend = 0f;
+        private float _dragBlend = 0f;
+
         private readonly float _scale;
+        private readonly System.Windows.Forms.Timer _animTimer;
+        private readonly Stopwatch _clock = new Stopwatch();
+        private long _lastMs = 0;
+
         public bool IsDragging { get; private set; }
-        public bool AccentActive { get; set; }
         public event EventHandler ValueChanged;
+
+        public bool AccentActive
+        {
+            get { return _accentActive; }
+            set
+            {
+                if (_accentActive != value)
+                {
+                    _accentActive = value;
+                    StartAnim();
+                }
+            }
+        }
 
         public int Value
         {
@@ -2253,7 +2799,8 @@ namespace ZenCoolApp
                 if (_value != clamped)
                 {
                     _value = clamped;
-                    Invalidate();
+                    if (IsDragging) _displayValue = clamped;
+                    StartAnim();
                     if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
                 }
             }
@@ -2265,7 +2812,7 @@ namespace ZenCoolApp
             if (_value != clamped)
             {
                 _value = clamped;
-                Invalidate();
+                StartAnim();
             }
         }
 
@@ -2275,7 +2822,75 @@ namespace ZenCoolApp
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.FromArgb(28, 28, 32);
             Cursor = Cursors.Hand;
-            AccentActive = false;
+
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 16;
+            _animTimer.Tick += AnimTimer_Tick;
+        }
+
+        private void StartAnim()
+        {
+            if (!_clock.IsRunning)
+            {
+                _clock.Restart();
+                _lastMs = 0;
+            }
+            if (!_animTimer.Enabled) _animTimer.Start();
+            Invalidate();
+        }
+
+        private void AnimTimer_Tick(object sender, EventArgs e)
+        {
+            long now = _clock.ElapsedMilliseconds;
+            float dt = (now - _lastMs) / 1000f;
+            _lastMs = now;
+            if (dt <= 0f) dt = 0.016f;
+            if (dt > 0.05f) dt = 0.05f;
+
+            float tgtVal = (float)_value;
+            if (IsDragging)
+                _displayValue = tgtVal;
+            else
+                _displayValue = AnimMath.Damp(_displayValue, tgtVal, 18f, dt);
+
+            float tgtAccent = _accentActive ? 1f : 0f;
+            float tgtHover = _isHovered ? 1f : 0f;
+            float tgtDrag = IsDragging ? 1f : 0f;
+
+            _accentBlend = AnimMath.Damp(_accentBlend, tgtAccent, 14f, dt);
+            _hoverBlend = AnimMath.Damp(_hoverBlend, tgtHover, 18f, dt);
+            _dragBlend = AnimMath.Damp(_dragBlend, tgtDrag, 20f, dt);
+
+            bool settled = Math.Abs(_displayValue - tgtVal) < 0.08f
+                && Math.Abs(_accentBlend - tgtAccent) < 0.008f
+                && Math.Abs(_hoverBlend - tgtHover) < 0.008f
+                && Math.Abs(_dragBlend - tgtDrag) < 0.008f;
+
+            if (settled)
+            {
+                _displayValue = tgtVal;
+                _accentBlend = tgtAccent;
+                _hoverBlend = tgtHover;
+                _dragBlend = tgtDrag;
+                _animTimer.Stop();
+                _clock.Stop();
+            }
+
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _isHovered = true;
+            StartAnim();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _isHovered = false;
+            StartAnim();
+            base.OnMouseLeave(e);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -2284,6 +2899,7 @@ namespace ZenCoolApp
             {
                 IsDragging = true;
                 UpdateFromMouse(e.X);
+                StartAnim();
             }
             base.OnMouseDown(e);
         }
@@ -2300,12 +2916,13 @@ namespace ZenCoolApp
         protected override void OnMouseUp(MouseEventArgs e)
         {
             IsDragging = false;
+            StartAnim();
             base.OnMouseUp(e);
         }
 
         private void UpdateFromMouse(int mouseX)
         {
-            int pad = (int)Math.Round(8 * _scale);
+            int pad = (int)Math.Round(10 * _scale);
             int usable = Math.Max(1, Width - pad * 2);
             double ratio = (double)(mouseX - pad) / usable;
             Value = (int)Math.Round(ratio * 100.0);
@@ -2316,7 +2933,7 @@ namespace ZenCoolApp
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
-            int pad = (int)Math.Round(8 * _scale);
+            int pad = (int)Math.Round(10 * _scale);
             int trackHeight = Math.Max(4, (int)Math.Round(6 * _scale));
             int trackY = (Height - trackHeight) / 2;
             int trackW = Width - pad * 2;
@@ -2327,44 +2944,60 @@ namespace ZenCoolApp
                 g.FillPath(bgBrush, bgPath);
             }
 
-            int fillW = (int)Math.Round(trackW * (_value / 100.0));
+            float fillWf = trackW * (_displayValue / 100f);
+            int fillW = (int)Math.Round(fillWf);
             if (fillW > 0)
             {
                 int actualW = Math.Max(trackHeight, fillW);
                 using (GraphicsPath fillPath = PillPath(pad, trackY, actualW, trackHeight))
                 {
-                    if (AccentActive)
+                    Color startCol = AnimMath.LerpColor(Color.FromArgb(95, 100, 112), Color.FromArgb(14, 165, 233), _accentBlend);
+                    Color endCol = AnimMath.LerpColor(Color.FromArgb(105, 110, 122), Color.FromArgb(56, 189, 248), _accentBlend);
+                    using (LinearGradientBrush grad = new LinearGradientBrush(
+                        new Rectangle(pad, trackY, actualW, trackHeight),
+                        startCol,
+                        endCol,
+                        0f))
                     {
-                        using (LinearGradientBrush grad = new LinearGradientBrush(
-                            new Rectangle(pad, trackY, actualW, trackHeight),
-                            Color.FromArgb(14, 165, 233),
-                            Color.FromArgb(56, 189, 248),
-                            0f))
-                        {
-                            g.FillPath(grad, fillPath);
-                        }
-                    }
-                    else
-                    {
-                        using (SolidBrush mutedFill = new SolidBrush(Color.FromArgb(95, 100, 112)))
-                        {
-                            g.FillPath(mutedFill, fillPath);
-                        }
+                        g.FillPath(grad, fillPath);
                     }
                 }
             }
 
-            int thumbSize = (int)Math.Round(14 * _scale);
-            int thumbX = pad + fillW - thumbSize / 2;
-            int thumbY = (Height - thumbSize) / 2;
-            Color ringColor = AccentActive ? Color.FromArgb(56, 189, 248) : Color.FromArgb(110, 115, 128);
+            float thumbCx = pad + fillWf;
+            float thumbCy = Height / 2f;
+            float emphasis = Math.Max(_hoverBlend * 0.65f, _dragBlend);
+            Color ringColor = AnimMath.LerpColor(Color.FromArgb(110, 115, 128), Color.FromArgb(56, 189, 248), _accentBlend);
+
+            if (emphasis > 0.01f)
+            {
+                float glowR = (8.5f + emphasis * 3.8f) * _scale;
+                int glowAlpha = (int)Math.Round(emphasis * (55f + _accentBlend * 35f));
+                using (SolidBrush glowBrush = new SolidBrush(Color.FromArgb(glowAlpha, ringColor)))
+                {
+                    g.FillEllipse(glowBrush, thumbCx - glowR, thumbCy - glowR, glowR * 2f, glowR * 2f);
+                }
+            }
+
+            float thumbSize = (13.5f + _hoverBlend * 1.4f + _dragBlend * 1.4f) * _scale;
+            float half = thumbSize / 2f;
 
             using (SolidBrush thumbBrush = new SolidBrush(Color.White))
-            using (Pen thumbBorder = new Pen(ringColor, Math.Max(1.5f, 1.8f * _scale)))
+            using (Pen thumbBorder = new Pen(ringColor, Math.Max(1.5f, (1.8f + _dragBlend * 0.4f) * _scale)))
             {
-                g.FillEllipse(thumbBrush, thumbX, thumbY, thumbSize, thumbSize);
-                g.DrawEllipse(thumbBorder, thumbX, thumbY, thumbSize, thumbSize);
+                g.FillEllipse(thumbBrush, thumbCx - half, thumbCy - half, thumbSize, thumbSize);
+                g.DrawEllipse(thumbBorder, thumbCx - half, thumbCy - half, thumbSize, thumbSize);
             }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         private static GraphicsPath PillPath(int x, int y, int w, int h)
