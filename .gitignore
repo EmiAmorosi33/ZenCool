@@ -1,0 +1,5 @@
+# Configuracion local generada en runtime
+config.txt
+*.user
+*.suo
+.vs/
