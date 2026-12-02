@@ -12,7 +12,23 @@ Permite regular manualmente la velocidad del ventilador (incluyendo **0%**), vol
 2. Hacé doble clic en `ZenCool-Setup.exe` y aceptá el permiso de administrador **por única vez**.
 3. ¡Listo! ZenCool se instala en `C:\Program Files\ZenCool`, configura el inicio automático con Windows y abre el ícono en tu bandeja del sistema.
 
-> **Compatibilidad:** Solo funciona en **notebooks ASUS** compatibles con la interfaz térmica `AsusWinIO64.dll` en Windows 10 / 11 (64 bits).
+> **Compatibilidad:** Solo funciona en **notebooks ASUS** con Windows 64 bits (Windows 8.1, 10 u 11) donde funcione el **Diagnóstico de ventilador** en la app oficial **MyASUS**.
+
+---
+
+## Dispositivos compatibles y requisitos
+
+Según la documentación del proyecto original (`Karmel0x/AsusFanControl`), es compatible con prácticamente cualquier **notebook ASUS moderna** que cuente con soporte en MyASUS, incluyendo las familias:
+
+- **ASUS VivoBook**
+- **ASUS ZenBook**
+- **ASUS TUF Gaming**
+- **ROG Strix / ROG Zephyrus / ROG Flow**
+
+### Requisitos del sistema
+- **Sistema operativo:** Windows 10 / 11 (64 bits) (también compatible con Windows 8.1 64 bits).
+- **Drivers de ASUS:** tener instalado el driver **ASUS System Control Interface** (se instala junto con **MyASUS**).
+- **Sin `PsExec` ni bloqueos de driver:** las versiones recientes del driver de ASUS (como `3.1.41.0` o superiores) bloquean el acceso si el proceso no corre como `SYSTEM`. ZenCool resuelve esto automáticamente ejecutando su servicio interno (`ZenCoolService`) como `NT AUTHORITY\SYSTEM`, sin pedir UAC ni requerir scripts externos.
 
 ---
 
@@ -77,4 +93,4 @@ ZenCool-Setup.exe --uninstall
 
 ## Créditos
 
-Basado en la librería nativa `AsusWinIO64.dll` y el wrapper `AsusFanControl` para el acceso al controlador embebido de ASUS.
+Basado en la librería nativa `AsusWinIO64.dll` (ASUSTek Computer Inc.) y en el proyecto original [Karmel0x/AsusFanControl](https://github.com/Karmel0x/AsusFanControl) para el acceso al controlador térmico de ASUS.
