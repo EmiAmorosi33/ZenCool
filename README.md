@@ -47,40 +47,6 @@ Según la documentación del proyecto original (`Karmel0x/AsusFanControl`), es c
 
 ---
 
-## Cómo compilar desde el código fuente
-
-No necesitás instalar Visual Studio ni SDKs externos: alcanza con el compilador `.NET Framework 4.x` (`csc.exe`) que ya viene incluido en Windows.
-
-```bat
-build.bat
-```
-
-Esto genera:
-- `dist\ZenCool.exe` — la aplicación principal (tray + servicio).
-- `dist\ZenCool-Setup.exe` — el instalador único con todo embebido.
-
----
-
-## Estructura del proyecto
-
-```text
-ZenCool/
-├── src/
-│   ├── ZenCool.cs         # App de bandeja, popup, editor de curvas y servicio Windows
-│   └── ZenCoolSetup.cs    # Instalador y desinstalador en un solo archivo
-├── lib/
-│   ├── AsusFanControl.exe # Bindings .NET para AsusWinIO64
-│   └── AsusWinIO64.dll    # Librería nativa de control térmico ASUS
-├── dist/
-│   ├── ZenCool.exe        # Binario compilado
-│   └── ZenCool-Setup.exe  # Instalador listo para compartir
-├── build.bat              # Script de compilación
-├── LICENSE
-└── README.md
-```
-
----
-
 ## Desinstalación
 
 Podés desinstalar ZenCool por completo ejecutando desde consola (como administrador) o creando un acceso directo con el parámetro:
