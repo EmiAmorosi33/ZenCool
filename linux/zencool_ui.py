@@ -1131,7 +1131,7 @@ class ZenCoolWindow(Adw.ApplicationWindow):
     def __init__(
         self,
         app: "ZenCoolApplication",
-        on_state_changed: Callable[[FanMode, int, str, bool], None],
+        on_state_changed: Callable[[FanMode, int, str, bool, int], None],
     ) -> None:
         super().__init__(application=app)
         self._app = app
@@ -1722,7 +1722,7 @@ class ZenCoolWindow(Adw.ApplicationWindow):
         self._card_bg.queue_draw()
 
         pct = self._applied_percent if is_curve else self._manual_percent
-        self._on_state_changed(self._mode, pct, prof.name, self._service_connected)
+        self._on_state_changed(self._mode, pct, prof.name, self._service_connected, self._manual_percent)
 
 
 # =============================================================================
@@ -1762,6 +1762,7 @@ class ZenCoolApplication(Adw.Application):
         self._tray = ZenCoolTrayIcon(
             on_activate=self._toggle_window,
             on_auto=lambda: self._window and self._window.set_mode(FanMode.AUTO),
+            on_manual=lambda: self._window and self._window.set_mode(FanMode.MANUAL),
             on_curve=lambda: self._window and self._window.set_mode(FanMode.CURVE),
             on_edit=self._open_editor,
             on_quit=self.quit_completely,
@@ -1798,9 +1799,16 @@ class ZenCoolApplication(Adw.Application):
         if self._window is not None:
             self._window.open_curve_editor()
 
-    def _on_state_changed(self, mode: FanMode, percent: int, profile_name: str, connected: bool) -> None:
+    def _on_state_changed(
+        self,
+        mode: FanMode,
+        percent: int,
+        profile_name: str,
+        connected: bool,
+        manual_percent: int,
+    ) -> None:
         if self._tray:
-            self._tray.update_state(mode, percent, profile_name, connected)
+            self._tray.update_state(mode, percent, profile_name, connected, manual_percent)
 
     def quit_completely(self) -> None:
         if self._window is not None:

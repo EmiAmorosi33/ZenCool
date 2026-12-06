@@ -162,15 +162,17 @@ class ZenCoolTrayIcon:
     MENU_OPEN = 1
     MENU_SEP1 = 2
     MENU_AUTO = 3
-    MENU_CURVE = 4
-    MENU_EDIT = 5
-    MENU_SEP2 = 6
-    MENU_QUIT = 7
+    MENU_MANUAL = 4
+    MENU_CURVE = 5
+    MENU_EDIT = 6
+    MENU_SEP2 = 7
+    MENU_QUIT = 8
 
     def __init__(
         self,
         on_activate: Callable[[], None],
         on_auto: Callable[[], None],
+        on_manual: Callable[[], None],
         on_curve: Callable[[], None],
         on_edit: Callable[[], None],
         on_quit: Callable[[], None],
@@ -178,6 +180,7 @@ class ZenCoolTrayIcon:
         self._callbacks = {
             self.MENU_OPEN: on_activate,
             self.MENU_AUTO: on_auto,
+            self.MENU_MANUAL: on_manual,
             self.MENU_CURVE: on_curve,
             self.MENU_EDIT: on_edit,
             self.MENU_QUIT: on_quit,
@@ -192,6 +195,7 @@ class ZenCoolTrayIcon:
         self._revision: int = 1
 
         self._mode: FanMode = FanMode.AUTO
+        self._manual_percent: int = 50
         self._tooltip_title: str = "ZenCool"
         self._tooltip_body: str = "ZenCool: Automático"
         self._icon_dir = os.path.join(
@@ -326,9 +330,20 @@ class ZenCoolTrayIcon:
             self._bus_name_id = 0
         self._active = False
 
-    def update_state(self, mode: FanMode, percent: int, profile_name: str, connected: bool) -> None:
+    def update_state(
+        self,
+        mode: FanMode,
+        percent: int,
+        profile_name: str,
+        connected: bool,
+        manual_percent: Optional[int] = None,
+    ) -> None:
         mode_changed = mode != self._mode
         self._mode = mode
+        manual_changed = False
+        if manual_percent is not None and manual_percent != self._manual_percent:
+            self._manual_percent = manual_percent
+            manual_changed = True
 
         if not connected:
             new_tip = "ZenCool: Servicio inactivo"
@@ -346,7 +361,6 @@ class ZenCoolTrayIcon:
             return
 
         if mode_changed:
-            self._revision += 1
             try:
                 self._bus.emit_signal(
                     None,
@@ -355,6 +369,12 @@ class ZenCoolTrayIcon:
                     "NewIcon",
                     None,
                 )
+            except Exception:
+                pass
+
+        if mode_changed or manual_changed:
+            self._revision += 1
+            try:
                 self._bus.emit_signal(
                     None,
                     "/MenuBar",
@@ -434,6 +454,16 @@ class ZenCoolTrayIcon:
                     "label": GLib.Variant("s", "Modo Automático"),
                     "toggle-type": GLib.Variant("s", "radio"),
                     "toggle-state": GLib.Variant("i", 1 if self._mode == FanMode.AUTO else 0),
+                    "enabled": GLib.Variant("b", True),
+                    "visible": GLib.Variant("b", True),
+                },
+            ),
+            (
+                self.MENU_MANUAL,
+                {
+                    "label": GLib.Variant("s", f"Modo Manual ({self._manual_percent}%)"),
+                    "toggle-type": GLib.Variant("s", "radio"),
+                    "toggle-state": GLib.Variant("i", 1 if self._mode == FanMode.MANUAL else 0),
                     "enabled": GLib.Variant("b", True),
                     "visible": GLib.Variant("b", True),
                 },
