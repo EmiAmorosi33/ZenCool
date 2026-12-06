@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ZenCool
+GenericName=Control de ventiladores ASUS
+Comment=Control manual (0%-100%) y curvas de temperatura para notebooks ASUS
+Exec=/usr/local/bin/zencool
+Icon=zencool
+Terminal=false
+Categories=System;Utility;HardwareSettings;
+Keywords=asus;fan;ventilador;cooling;temperatura;curva;
+StartupWMClass=ar.emi.ZenCool
+StartupNotify=false

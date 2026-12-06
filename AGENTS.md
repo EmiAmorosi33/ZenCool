@@ -59,9 +59,28 @@ Para evitar pedir UAC al usuario cada vez que prende Windows y evitar `PsExec`, 
 
 ---
 
-## 5. Cómo compilar y publicar cambios
+## 5. Cómo compilar y publicar cambios (Windows)
 
 1. Editar `src/ZenCool.cs` (o `src/ZenCoolSetup.cs`).
 2. Ejecutar `build.bat` para regenerar `dist/ZenCool.exe` y `dist/ZenCool-Setup.exe`.
 3. Hacer commit y push a `origin main` (`https://github.com/EmiAmorosi33/ZenCool`).
 4. Si corresponde una nueva versión, crear un release en GitHub adjuntando `dist/ZenCool-Setup.exe`.
+
+---
+
+## 6. Port nativo para Linux (`linux/`)
+
+El directorio `linux/` implementa el mismo control de hardware y diseño visual de ZenCool en Linux sin depender de `AsusWinIO64.dll` ni de `AsusSAIO.sys`:
+
+- **Protocolo de hardware (verificado en vivo en ASUS Zenbook `UX3404VA`, kernel `7.3.6-3-cachyos`):**
+  - El driver de Windows (`AsusWinIO64.dll` → `AsusSAIO.sys` IOCTL `0x80102070`) se comunica con el Embedded Controller (EC) mediante los puertos I/O privados **`0x25C` (datos)** y **`0x25D` (comando/estado)** usando preámbulo `0xFF`, comando `0xBB [0x50]` (versión `HealthyTable`) y comando `0xDD` (tabla 2: `0x30` cantidad de fans, `0x31` modo Auto/Manual, `0x32` índice, `0x33`/`0x34` RPM y `0x35` PWM duty `0–255`).
+  - En Linux esto se ejecuta directamente vía `/dev/port` desde el daemon `root` (requiere Secure Boot desactivado / `lockdown=none`), leyendo temperatura CPU desde `coretemp` y RPM desde `hwmon` `asus/fan1_input` (con fallback al tacómetro del EC).
+- **Arquitectura Linux (`linux/`):**
+  - `linux/zencool_common.py` — Modelos, perfiles (`Mi Curva`, `Máx. 75 °C`), serialización compatible con `config.txt` de Windows, interpolación de curvas y cliente IPC Unix socket.
+  - `linux/zencool_ec.py` — Driver EC (`0x25C`/`0x25D`) con lock de serialización y sensores `sysfs`.
+  - `linux/zencool_daemon.py` — Servicio `systemd` (`zencool.service`, corre como `root`), loop de curva cada `500 ms` con la misma histéresis que Windows, reaplicación automática tras suspensión/despertar, socket IPC `/run/zencool/zencool.sock`, persistencia en `/etc/zencool/config.txt` y restauración obligatoria a Auto (`0x31 = 0`) al detenerse.
+  - `linux/zencool_tray.py` — Ícono de bandeja nativo (`org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` vía `Gio.DBus` y Cairo).
+  - `linux/zencool_ui.py` — Interfaz nativa GTK4 + Libadwaita + Cairo (instancia única `ar.emi.ZenCool`, ventana oscura matte, ventilador giratorio con inercia, barra segmentada `Auto | Manual | Curva`, slider `0%–100%`, mini curva en vivo y editor gráfico interactivo de perfiles).
+  - `linux/probe_ec.py` — Utilidad de diagnóstico EC (`--test-write` para prueba controlada con restauración garantizada).
+  - `linux/install.sh` / `linux/uninstall.sh` — Instalación y desinstalación limpias del servicio `systemd`, `/usr/local/bin/zencool`, `.desktop`, autostart e ícono SVG.
+  - `linux/build-linux.sh` — Empaqueta toda la carpeta `linux/` en el instalador único autoextraíble `dist/ZenCool-Linux-Setup.sh` (soporta instalación, `--check` y `--uninstall`).
