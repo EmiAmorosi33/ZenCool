@@ -65,6 +65,7 @@ curl -fsSL https://raw.githubusercontent.com/EmiAmorosi33/ZenCool/main/dist/ZenC
 - **Distribución:** funciona en cualquier distro Linux de 64 bits con `systemd` (**Arch / CachyOS / Manjaro**, **Ubuntu / Debian / Linux Mint / Pop!_OS**, **Fedora**, **openSUSE**, etc.), tanto con **CPU Intel como AMD** y en escritorios **GNOME, KDE Plasma, Hyprland, Sway, Cinnamon o XFCE**.
 - **Secure Boot desactivado** (el kernel debe estar sin *lockdown* para que el servicio `root` acceda al EC vía `/dev/port`).
 - **Python 3 + GTK4 + Libadwaita + PyCairo** (el instalador verifica automáticamente si falta algo y te muestra el comando exacto para tu distribución).
+- **Inicio automático en bandeja:** se configura tanto por `/etc/xdg/autostart` (GNOME, KDE, XFCE, Cinnamon) como por servicio de usuario `systemd` (`zencool-tray.service` sobre `graphical-session.target` para Hyprland/Sway/Niri modernos). Si usás un gestor *tiling* manual sin `systemd --user`, agregá `exec-once = zencool --background` a tu configuración.
 - En **GNOME**, tener activa la extensión *AppIndicator / KStatusNotifierItem* para ver el ícono en la barra superior (sin ella, la app funciona igual como ventana normal).
 
 ### Desinstalación (Linux)

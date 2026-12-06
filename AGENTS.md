@@ -82,5 +82,5 @@ El directorio `linux/` implementa el mismo control de hardware y diseño visual 
   - `linux/zencool_tray.py` — Ícono de bandeja nativo (`org.kde.StatusNotifierItem` + `com.canonical.dbusmenu` vía `Gio.DBus` y Cairo).
   - `linux/zencool_ui.py` — Interfaz nativa GTK4 + Libadwaita + Cairo (instancia única `ar.emi.ZenCool`, ventana oscura matte, ventilador giratorio con inercia, barra segmentada `Auto | Manual | Curva`, slider `0%–100%`, mini curva en vivo y editor gráfico interactivo de perfiles).
   - `linux/probe_ec.py` — Utilidad de diagnóstico EC (`--test-write` para prueba controlada con restauración garantizada).
-  - `linux/install.sh` / `linux/uninstall.sh` — Instalación y desinstalación limpias del servicio `systemd`, `/usr/local/bin/zencool`, `.desktop`, autostart e ícono SVG.
+  - `linux/install.sh` / `linux/uninstall.sh` — Instalación y desinstalación limpias de `zencool.service`, `zencool-tray.service` (usuario, `graphical-session.target`), `/usr/local/bin/zencool`, `.desktop`, autostart e ícono SVG.
   - `linux/build-linux.sh` — Empaqueta toda la carpeta `linux/` en el instalador único autoextraíble `dist/ZenCool-Linux-Setup.sh` (soporta instalación, `--check` y `--uninstall`).

@@ -15,8 +15,10 @@ fi
 if systemctl is-enabled --quiet zencool.service 2>/dev/null; then
   systemctl disable zencool.service
 fi
+systemctl --global disable zencool-tray.service 2>/dev/null || true
 
 rm -f /etc/systemd/system/zencool.service
+rm -f /etc/systemd/user/zencool-tray.service
 rm -f /usr/local/bin/zencool
 rm -rf /usr/local/lib/zencool
 rm -f /usr/share/applications/zencool.desktop

@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="/usr/local/lib/zencool"
 BIN_PATH="/usr/local/bin/zencool"
 SERVICE_PATH="/etc/systemd/system/zencool.service"
+USER_SERVICE_PATH="/etc/systemd/user/zencool-tray.service"
 DESKTOP_PATH="/usr/share/applications/zencool.desktop"
 AUTOSTART_PATH="/etc/xdg/autostart/zencool.desktop"
 ICON_PATH="/usr/share/icons/hicolor/scalable/apps/zencool.svg"
@@ -41,6 +42,8 @@ sed 's|^Exec=/usr/local/bin/zencool$|Exec=/usr/local/bin/zencool --background|' 
 chmod 0644 "${AUTOSTART_PATH}"
 
 install -m 0644 "${SCRIPT_DIR}/zencool.service" "${SERVICE_PATH}"
+install -d -m 0755 "$(dirname "${USER_SERVICE_PATH}")"
+install -m 0644 "${SCRIPT_DIR}/zencool-tray.service" "${USER_SERVICE_PATH}"
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -q -f /usr/share/icons/hicolor || true
@@ -51,6 +54,7 @@ fi
 
 systemctl daemon-reload
 systemctl enable --now zencool.service
+systemctl --global enable zencool-tray.service || true
 
 echo ""
 echo "=== Verificando servicio zencool.service ==="

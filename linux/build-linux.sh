@@ -13,6 +13,7 @@ FILES=(
   "zencool_ui.py"
   "probe_ec.py"
   "zencool.service"
+  "zencool-tray.service"
   "zencool.desktop"
   "zencool.svg"
   "install.sh"

@@ -1775,7 +1775,7 @@ class ZenCoolApplication(Adw.Application):
         if self._window is None:
             self._window = ZenCoolWindow(self, self._on_state_changed)
 
-        if first_time and self._start_hidden and self.tray_active():
+        if first_time and self._start_hidden and self._holding:
             self._start_hidden = False
             return
 
@@ -1813,8 +1813,29 @@ class ZenCoolApplication(Adw.Application):
         self.quit()
 
 
+def _instance_already_running() -> bool:
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        res = bus.call_sync(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            GLib.Variant("(s)", ("ar.emi.ZenCool",)),
+            GLib.VariantType("(b)"),
+            Gio.DBusCallFlags.NONE,
+            500,
+            None,
+        )
+        return bool(res.unpack()[0])
+    except Exception:
+        return False
+
+
 def main() -> int:
     start_hidden = "--background" in sys.argv
+    if start_hidden and _instance_already_running():
+        return 0
     filtered_argv = [a for a in sys.argv if a != "--background"]
     app = ZenCoolApplication(start_hidden=start_hidden)
     return app.run(filtered_argv)
