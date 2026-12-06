@@ -95,33 +95,32 @@ if [[ "${ACTION}" == "check" ]]; then
   exit $?
 fi
 
-# Verificar dependencias de Python/GTK4/Libadwaita/Cairo
+# Verificar dependencias de Python/GTK4/Cairo (sin Libadwaita)
 check_python_deps() {
   python3 -c "
 import cairo, gi
 gi.require_version('Gtk', '4.0')
-gi.require_version('Adw', '1')
-from gi.repository import Gtk, Adw, Gio
+from gi.repository import Gtk, Gio
 " >/dev/null 2>&1
 }
 
 if ! command -v python3 >/dev/null 2>&1 || ! check_python_deps; then
-  echo "Faltan dependencias gráficas de Python (GTK4, Libadwaita o PyCairo)."
+  echo "Faltan dependencias gráficas de Python (GTK4 o PyCairo)."
   echo ""
   if command -v pacman >/dev/null 2>&1; then
     echo "En Arch / CachyOS / Manjaro instalalas con:"
-    echo "  sudo pacman -S python python-gobject python-cairo gtk4 libadwaita"
+    echo "  sudo pacman -S python python-gobject python-cairo gtk4"
   elif command -v apt-get >/dev/null 2>&1; then
     echo "En Ubuntu / Debian / Mint instalalas con:"
-    echo "  sudo apt update && sudo apt install -y python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1"
+    echo "  sudo apt update && sudo apt install -y python3 python3-gi python3-gi-cairo gir1.2-gtk-4.0"
   elif command -v dnf >/dev/null 2>&1; then
     echo "En Fedora instalalas con:"
-    echo "  sudo dnf install -y python3 python3-gobject python3-cairo gtk4 libadwaita"
+    echo "  sudo dnf install -y python3 python3-gobject python3-cairo gtk4"
   elif command -v zypper >/dev/null 2>&1; then
     echo "En openSUSE instalalas con:"
-    echo "  sudo zypper install -y python3 python3-gobject python3-gobject-Gdk python3-pycairo typelib-1_0-Gtk-4_0 typelib-1_0-Adw-1"
+    echo "  sudo zypper install -y python3 python3-gobject python3-gobject-Gdk python3-pycairo typelib-1_0-Gtk-4_0"
   else
-    echo "Instalá los paquetes de Python 3, PyGObject, PyCairo, GTK4 y Libadwaita de tu distribución."
+    echo "Instalá los paquetes de Python 3, PyGObject, PyCairo y GTK4 de tu distribución."
   fi
   echo ""
   echo "Después volvé a ejecutar: sudo bash \"$0\""
