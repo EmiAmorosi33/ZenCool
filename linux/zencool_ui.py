@@ -172,6 +172,9 @@ def _get_system_font_family() -> str:
     return "Sans"
 
 
+_PALETTE_CACHE: dict[int, Tuple[float, "ThemePalette"]] = {}
+
+
 @dataclass
 class ThemePalette:
     is_dark: bool
@@ -196,6 +199,11 @@ class ThemePalette:
 
     @staticmethod
     def from_widget(widget: Gtk.Widget) -> "ThemePalette":
+        now = time.monotonic()
+        key = id(widget)
+        cached = _PALETTE_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < 1.0:
+            return cached[1]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             sc = widget.get_style_context()
@@ -243,7 +251,7 @@ class ThemePalette:
             pill_err_bg = lerp_rgb(card_bg, accent_error, 0.22 if is_dark else 0.16)
             thumb_fill = (1.0, 1.0, 1.0)
 
-            return ThemePalette(
+            pal = ThemePalette(
                 is_dark=is_dark,
                 font_family=_get_system_font_family(),
                 window_bg=window_bg,
@@ -264,6 +272,8 @@ class ThemePalette:
                 pill_err_bg=pill_err_bg,
                 thumb_fill=thumb_fill,
             )
+            _PALETTE_CACHE[key] = (now, pal)
+            return pal
 
 
 def draw_rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
@@ -1257,7 +1267,7 @@ class ZenCoolWindow(Gtk.ApplicationWindow):
         btn_close.add_css_class("zc-close-btn")
         btn_close.set_valign(Gtk.Align.CENTER)
         btn_close.set_tooltip_text("Ocultar en la barra superior")
-        btn_close.connect("clicked", lambda _b: self.hide())
+        btn_close.connect("clicked", lambda _b: self.set_visible(False))
         header_box.append(btn_close)
         self.set_titlebar(handle)
 
@@ -1341,10 +1351,22 @@ class ZenCoolWindow(Gtk.ApplicationWindow):
         self.add_controller(key_ctrl)
 
         self.connect("close-request", self._on_close_request)
+        self.connect("notify::visible", self._on_visibility_changed)
 
-        self._anim_id = GLib.timeout_add(16, self._on_anim_tick)
+        self._anim_id = 0
         self._poll_id = GLib.timeout_add(1500, self._on_poll_tick)
         self.refresh_status()
+
+    def _on_visibility_changed(self, *_args: object) -> None:
+        if self.get_visible():
+            _PALETTE_CACHE.clear()
+            self._last_tick = time.monotonic()
+            if not self._anim_id:
+                self._anim_id = GLib.timeout_add(33, self._on_anim_tick)
+        else:
+            if self._anim_id:
+                GLib.source_remove(self._anim_id)
+                self._anim_id = 0
 
     def _active_profile(self) -> CurveProfile:
         if not self._profiles:
@@ -1355,7 +1377,7 @@ class ZenCoolWindow(Gtk.ApplicationWindow):
 
     def _on_key_pressed(self, _c: Gtk.EventControllerKey, keyval: int, _code: int, state: Gdk.ModifierType) -> bool:
         if keyval == Gdk.KEY_Escape:
-            self.hide()
+            self.set_visible(False)
             return True
         if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and (state & Gdk.ModifierType.CONTROL_MASK):
             self._app.quit_completely()
@@ -1364,7 +1386,7 @@ class ZenCoolWindow(Gtk.ApplicationWindow):
 
     def _on_close_request(self, _win: Gtk.Window) -> bool:
         if self._app.tray_active():
-            self.hide()
+            self.set_visible(False)
             return True
         return False
 
@@ -1803,18 +1825,22 @@ class ZenCoolWindow(Gtk.ApplicationWindow):
 # Aplicación Gtk.Application (instancia única + bandeja del sistema)
 # =============================================================================
 class ZenCoolApplication(Gtk.Application):
-    def __init__(self, start_hidden: bool = False) -> None:
+    def __init__(self) -> None:
         super().__init__(
             application_id="ar.emi.ZenCool",
-            flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
+            flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
         )
-        self._start_hidden = start_hidden
         self._window: Optional[ZenCoolWindow] = None
         self._tray: Optional[ZenCoolTrayIcon] = None
         self._holding = False
 
     def tray_active(self) -> bool:
         return bool(self._tray and self._tray.active)
+
+    def _ensure_window(self) -> ZenCoolWindow:
+        if self._window is None:
+            self._window = ZenCoolWindow(self, self._on_state_changed)
+        return self._window
 
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
@@ -1844,33 +1870,31 @@ class ZenCoolApplication(Gtk.Application):
             self.hold()
             self._holding = True
 
+    def do_command_line(self, command_line: Gio.ApplicationCommandLine) -> int:
+        args = command_line.get_arguments()
+        if "--background" in args:
+            # Inicializar estado/bandeja sin mostrar jamás la ventana
+            self._ensure_window()
+            return 0
+        self.activate()
+        return 0
+
     def do_activate(self) -> None:
-        first_time = self._window is None
-        if self._window is None:
-            self._window = ZenCoolWindow(self, self._on_state_changed)
-
-        if first_time and self._start_hidden and self._holding:
-            self._start_hidden = False
-            return
-
-        self._window.refresh_status()
-        self._window.present()
+        win = self._ensure_window()
+        win.refresh_status()
+        win.present()
 
     def _toggle_window(self) -> None:
-        if self._window is None:
-            self.activate()
-            return
-        if self._window.get_visible():
-            self._window.hide()
+        win = self._ensure_window()
+        if win.get_visible():
+            win.set_visible(False)
         else:
-            self._window.refresh_status()
-            self._window.present()
+            win.refresh_status()
+            win.present()
 
     def _open_editor(self) -> None:
-        if self._window is None:
-            self.activate()
-        if self._window is not None:
-            self._window.open_curve_editor()
+        win = self._ensure_window()
+        win.open_curve_editor()
 
     def _on_state_changed(
         self,
@@ -1894,32 +1918,9 @@ class ZenCoolApplication(Gtk.Application):
         self.quit()
 
 
-def _instance_already_running() -> bool:
-    try:
-        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-        res = bus.call_sync(
-            "org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "NameHasOwner",
-            GLib.Variant("(s)", ("ar.emi.ZenCool",)),
-            GLib.VariantType("(b)"),
-            Gio.DBusCallFlags.NONE,
-            500,
-            None,
-        )
-        return bool(res.unpack()[0])
-    except Exception:
-        return False
-
-
 def main() -> int:
-    start_hidden = "--background" in sys.argv
-    if start_hidden and _instance_already_running():
-        return 0
-    filtered_argv = [a for a in sys.argv if a != "--background"]
-    app = ZenCoolApplication(start_hidden=start_hidden)
-    return app.run(filtered_argv)
+    app = ZenCoolApplication()
+    return app.run(sys.argv)
 
 
 if __name__ == "__main__":
